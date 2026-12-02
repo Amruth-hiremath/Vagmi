@@ -1,7 +1,24 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
+
+
+_MERMAID_DIRECTIVE = re.compile(
+    r"\b(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)\b"
+    r"|\b(?:sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|"
+    r"journey|gantt|pie|mindmap|timeline|gitGraph|quadrantChart|requirementDiagram)\b",
+    re.IGNORECASE,
+)
+_MERMAID_FENCE = re.compile(
+    r"```[ \t]*(?:mermaid\b)?[ \t]*(?:\r?\n)?([\s\S]*?)```",
+    re.IGNORECASE,
+)
+_FLOWCHART_HEADER = re.compile(
+    r"(?i)^(graph|flowchart)\s+(TB|TD|BT|RL|LR)(?:[ \t]+|;[ \t]*)"
+)
+_FLOWCHART_NODE_LABEL = re.compile(r"(?<![\w])([A-Za-z_][A-Za-z0-9_]*)\s*([\[{])")
 
 
 @dataclass(frozen=True)
@@ -31,8 +48,10 @@ class AgentSpec:
     def prompt_contract(self) -> str:
         if self.name == "diagram":
             return (
-                "Return a Mermaid diagram if helpful. If you use Mermaid, put the diagram in a fenced ```mermaid block. "
-                "Keep the explanation brief and only add a short note after the diagram."
+                "Return only valid Mermaid source code, without prose, Markdown headings, or code fences. "
+                "For flowcharts, start with `flowchart TD` and write each node or edge on its own line. "
+                "Use Mermaid arrow syntax such as `-->`, never Unicode arrows. Keep the graph connected, "
+                "avoid stray nodes, and do not repeat the diagram declaration."
             )
         if self.name == "document":
             return (
@@ -100,25 +119,116 @@ def _compact_prompt_value(text: str) -> str:
     return " ".join((text or "").split())
 
 
+def _quote_flowchart_node_labels(source: str) -> str:
+    parts = []
+    cursor = 0
+
+    while match := _FLOWCHART_NODE_LABEL.search(source, cursor):
+        node_id, opening = match.groups()
+        closing = "]" if opening == "[" else "}"
+        depth = 1
+        quoted = False
+        end = match.end()
+
+        while end < len(source) and depth:
+            char = source[end]
+            if char == '"' and (end == 0 or source[end - 1] != "\\"):
+                quoted = not quoted
+            elif not quoted:
+                if char == opening:
+                    depth += 1
+                elif char == closing:
+                    depth -= 1
+            end += 1
+
+        if depth:
+            cursor = match.end()
+            continue
+
+        label = source[match.end():end - 1].strip()
+        if label.startswith('"') and label.endswith('"'):
+            label = label[1:-1]
+        label = (
+            label.replace("[", "(")
+            .replace("]", ")")
+            .replace('"', "&quot;")
+            .replace("<--", "←")
+            .replace("-->", "→")
+        )
+        parts.append(source[cursor:match.start()])
+        parts.append(f'{node_id}{opening}"{label}"{closing}')
+        cursor = end
+
+    parts.append(source[cursor:])
+    return "".join(parts)
+
+
+def extract_mermaid_source(reply: str) -> str | None:
+    reply = reply or ""
+    diagram = None
+
+    for fence in _MERMAID_FENCE.finditer(reply):
+        candidate = fence.group(1)
+        directive = _MERMAID_DIRECTIVE.search(candidate)
+        if directive:
+            diagram = candidate[directive.start():]
+            break
+
+    if diagram is None:
+        directive = _MERMAID_DIRECTIVE.search(reply)
+        if not directive:
+            return None
+        diagram = reply[directive.start():]
+
+    diagram = diagram.strip()
+    if re.match(r"(?i)^(?:graph|flowchart)\s+", diagram):
+        diagram = diagram.translate({
+            ord("→"): "-->",
+            ord("⇒"): "-->",
+            ord("⟶"): "-->",
+        })
+        header = _FLOWCHART_HEADER.match(diagram)
+        if header:
+            body = diagram[header.end():].strip()
+            diagram = f"{header.group(1)} {header.group(2)}"
+            if body:
+                diagram += f"\n  {body}"
+
+        diagram = _quote_flowchart_node_labels(diagram)
+        diagram = re.sub(
+            r"(-->\s*([A-Za-z_][A-Za-z0-9_]*))\s+\2(?=\s*--)",
+            r"\1\n  \2",
+            diagram,
+        )
+        diagram = re.sub(
+            r"(?<=[\]\}])\s+(?=[A-Za-z_][A-Za-z0-9_]*(?:\s*[\[{]|\s*--))",
+            "\n  ",
+            diagram,
+        )
+    return diagram.strip()
+
+
+def build_agent_diagram_source(prompt: str, reply: str, title: str) -> str:
+    diagram = extract_mermaid_source(reply)
+    if diagram:
+        return diagram
+
+    topic = _compact_prompt_value(prompt)[:80] or title
+    return (
+        "flowchart TD\n"
+        f"  A[User request] --> B[{topic}]\n"
+        "  B --> C[Selected documents]\n"
+        "  C --> D[Grounded output]"
+    )
+
+
 def build_agent_artifact_content(spec: AgentSpec, prompt: str, reply: str, context: dict[str, Any]) -> str:
     prompt = _compact_prompt_value(prompt)
     reply = (reply or "").strip()
     title = spec.artifact_title or spec.label
 
     if spec.name == "diagram":
-        if "```mermaid" in reply:
-            diagram = reply.split("```mermaid", 1)[1].split("```", 1)[0].strip()
-        elif "```" in reply and "mermaid" in reply.lower():
-            diagram = reply.split("```", 1)[1].split("```", 1)[0].strip()
-        else:
-            topic = prompt[:80] or title
-            diagram = (
-                "flowchart TD\n"
-                f"  A[User request] --> B[{topic}]\n"
-                "  B --> C[Selected documents]\n"
-                "  C --> D[Grounded output]"
-            )
-        return f"# {title}\n\n```mermaid\n{diagram}\n```\n"
+        return build_agent_diagram_source(prompt, reply, title)
 
     if spec.name == "document":
         selected_docs = context.get("selected_documents", [])

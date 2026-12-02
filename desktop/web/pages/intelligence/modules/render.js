@@ -423,8 +423,11 @@ function renderMessageWithCitations(text) {
 function renderMessage(message) {
   const role = String(message.role || "assistant").toLowerCase();
   const isUser = role === "user";
+  const isDiagram = !isUser && String(message.agent_name || "").toLowerCase() === "diagram";
   const content = String(message.content || "").trim();
-  const body = renderMessageWithCitations(content);
+  const body = isDiagram
+    ? `<pre><code>${escapeHTML(content)}</code></pre>`
+    : renderMessageWithCitations(content);
   const sender = isUser
     ? "You"
     : (message.agent_name ? agentLabel(message.agent_name) : "Assistant");

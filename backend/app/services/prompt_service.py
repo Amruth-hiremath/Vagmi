@@ -37,10 +37,7 @@ def _answer_rules(routed_agent: str) -> str:
 
     if routed_agent == "diagram":
         return (
-            "- Diagram mode: produce a Mermaid diagram first when structure helps.\n"
-            "- Follow it with a short explanation only if needed.\n"
-            "- Keep the diagram valid, compact, and readable.\n"
-            "- If you explain anything, keep the explanation in short paragraphs with blank lines."
+            "- Diagram mode: return only Mermaid source; no explanations, headings, or code fences."
         )
 
     if routed_agent == "document":

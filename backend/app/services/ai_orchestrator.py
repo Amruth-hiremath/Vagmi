@@ -6,7 +6,7 @@ from collections import Counter
 from sqlalchemy.orm import Session
 
 from app.agents import get_agent_spec
-from app.agents.base import build_agent_artifact_content
+from app.agents.base import build_agent_artifact_content, build_agent_diagram_source
 from app.models.ai_session import AiSession
 from app.models.ai_session_artifact import AiSessionArtifact
 from app.models.ai_session_message import AiSessionMessage
@@ -396,6 +396,10 @@ def run_session_turn(
                 artifact_title = fallback_artifact_title
         else:
             artifact_content = build_agent_artifact_content(spec, prompt, reply, context)
+
+        if route.routed_agent == "diagram":
+            reply = build_agent_diagram_source(prompt, reply, spec.artifact_title or spec.label)
+            artifact_content = reply
 
         citations = [
             {
